@@ -90,6 +90,18 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 byte[] sessionInfo,
                 SecureRandom random)
             {
+                if (CompositeKeyUtilities.IsMLKemComposite(pubKey.Algorithm))
+                {
+                    // sessionInfo is symAlgId || sessionKey || checksum; the composite KEM wraps the bare session key
+                    // and carries the algorithm in clear text (RFC 9980 sec. 4.3.1)
+                    byte[] sessionKey = Arrays.CopyOfRange(sessionInfo, 1, sessionInfo.Length - 2);
+                    this.data = new byte[1][]{ MLKemCompositeKem.Encrypt(pubKey.Algorithm,
+                        (PgpCompositeKeyParameters)pubKey.GetKey(), (SymmetricKeyAlgorithmTag)sessionInfo[0],
+                        sessionKey, random) };
+                    Array.Clear(sessionKey, 0, sessionKey.Length);
+                    return;
+                }
+
                 byte[] encryptedSessionInfo = EncryptSessionInfo(sessionInfo, random);
 
                 this.data = ProcessSessionInfo(encryptedSessionInfo);

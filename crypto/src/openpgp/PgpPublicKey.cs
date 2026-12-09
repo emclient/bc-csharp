@@ -145,9 +145,24 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             }
             else
             {
-                this.keyId = (long)Pack.BE_To_UInt64(fingerprint, fingerprint.Length - 8);
+                // v4 key IDs are the low-order 64 bits of the fingerprint, v5/v6 key IDs the high-order 64 bits
+                this.keyId = FingerprintUtilities.KeyIDFromFingerprint(publicPk.Version, fingerprint);
 
-                if (key is RsaPublicBcpgKey)
+                if (key is CompositeBcpgKey compositeK)
+                {
+                    // report the strength of the traditional curve, like for the other EC algorithms
+                    switch (compositeK.Algorithm)
+                    {
+                    case PublicKeyAlgorithmTag.MLKem768_X25519:
+                    case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+                        this.keyStrength = 256;
+                        break;
+                    default:
+                        this.keyStrength = 448;
+                        break;
+                    }
+                }
+                else if (key is RsaPublicBcpgKey)
                 {
                     this.keyStrength = ((RsaPublicBcpgKey)key).Modulus.BitLength;
                 }
@@ -209,12 +224,46 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         /// <exception cref="ArgumentException">If <c>pubKey</c> is not public.</exception>
         /// <exception cref="PgpException">On key creation problem.</exception>
         public PgpPublicKey(PublicKeyAlgorithmTag algorithm, AsymmetricKeyParameter pubKey, DateTime time)
+            : this(PublicKeyPacket.Version4, algorithm, pubKey, time)
+        {
+        }
+
+        /// <summary>
+        /// Create a PgpPublicKey of the given key packet version from the passed in lightweight one.
+        /// </summary>
+        /// <remarks>
+        /// Note: the time passed in affects the value of the key's keyId, so you probably only want
+        /// to do this once for a lightweight key, or make sure you keep track of the time you used.
+        /// <para>
+        /// The RFC 9980 composite algorithms take a <see cref="PgpCompositeKeyParameters"/> and require version 6,
+        /// except <see cref="PublicKeyAlgorithmTag.MLKem768_X25519"/>, which may also be used in version 4 subkeys.
+        /// </para>
+        /// </remarks>
+        /// <param name="version">The key packet version, <see cref="PublicKeyPacket.Version4"/> or
+        /// <see cref="PublicKeyPacket.Version6"/>.</param>
+        /// <param name="algorithm">Asymmetric algorithm type representing the public key.</param>
+        /// <param name="pubKey">Actual public key to associate.</param>
+        /// <param name="time">Date of creation.</param>
+        /// <exception cref="ArgumentException">If <c>pubKey</c> is not public.</exception>
+        /// <exception cref="PgpException">On key creation problem.</exception>
+        public PgpPublicKey(int version, PublicKeyAlgorithmTag algorithm, AsymmetricKeyParameter pubKey, DateTime time)
         {
             if (pubKey.IsPrivate)
                 throw new ArgumentException("Expected a public key", nameof(pubKey));
+            if (version != PublicKeyPacket.Version4 && version != PublicKeyPacket.Version6)
+                throw new ArgumentException("Only version 4 and version 6 keys can be created", nameof(version));
 
             IBcpgKey bcpgKey;
-            if (pubKey is RsaKeyParameters rK)
+            if (CompositeKeyUtilities.IsComposite(algorithm))
+            {
+                if (!(pubKey is PgpCompositeKeyParameters compositeK))
+                    throw new PgpException($"{algorithm} keys require {nameof(PgpCompositeKeyParameters)}");
+                if (!CompositeKeyUtilities.IsAllowedKeyVersion(algorithm, version))
+                    throw new PgpException($"{algorithm} cannot be used in version {version} keys (RFC 9980 sec. 3.5)");
+
+                bcpgKey = PgpCompositeKeys.CreatePublicBcpgKey(algorithm, compositeK);
+            }
+            else if (pubKey is RsaKeyParameters rK)
             {
                 bcpgKey = new RsaPublicBcpgKey(rK.Modulus, rK.Exponent);
             }
@@ -245,6 +294,22 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 {
                     throw new PgpException("unknown EC algorithm");
                 }
+            }
+            else if (algorithm == PublicKeyAlgorithmTag.Ed25519 && pubKey is Ed25519PublicKeyParameters nativeEd25519)
+            {
+                bcpgKey = new Ed25519PublicBcpgKey(nativeEd25519.GetEncoded());
+            }
+            else if (algorithm == PublicKeyAlgorithmTag.Ed448 && pubKey is Ed448PublicKeyParameters nativeEd448)
+            {
+                bcpgKey = new Ed448PublicBcpgKey(nativeEd448.GetEncoded());
+            }
+            else if (algorithm == PublicKeyAlgorithmTag.X25519 && pubKey is X25519PublicKeyParameters nativeX25519)
+            {
+                bcpgKey = new X25519PublicBcpgKey(nativeX25519.GetEncoded());
+            }
+            else if (algorithm == PublicKeyAlgorithmTag.X448 && pubKey is X448PublicKeyParameters nativeX448)
+            {
+                bcpgKey = new X448PublicBcpgKey(nativeX448.GetEncoded());
             }
             else if (pubKey is Ed25519PublicKeyParameters ed25519PubKey)
             {
@@ -285,7 +350,7 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 throw new PgpException("unknown key class");
             }
 
-            this.publicPk = new PublicKeyPacket(PublicKeyPacket.Version4, algorithm, time, bcpgKey);
+            this.publicPk = new PublicKeyPacket((byte)version, algorithm, time, bcpgKey);
             this.ids = new List<IUserDataPacket>();
             this.idSigs = new List<IList<PgpSignature>>();
 
@@ -657,6 +722,8 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 case PublicKeyAlgorithmTag.RsaGeneral:
                 case PublicKeyAlgorithmTag.X25519:
                 case PublicKeyAlgorithmTag.X448:
+                case PublicKeyAlgorithmTag.MLKem768_X25519:
+                case PublicKeyAlgorithmTag.MLKem1024_X448:
                     return true;
                 default:
                     return false;
@@ -789,6 +856,19 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 case PublicKeyAlgorithmTag.ElGamalGeneral:
                     ElGamalPublicBcpgKey elK = (ElGamalPublicBcpgKey)publicPk.Key;
                     return new ElGamalPublicKeyParameters(elK.Y, new ElGamalParameters(elK.P, elK.G));
+                case PublicKeyAlgorithmTag.X25519:
+                    return new X25519PublicKeyParameters(((X25519PublicBcpgKey)publicPk.Key).GetKey());
+                case PublicKeyAlgorithmTag.X448:
+                    return new X448PublicKeyParameters(((X448PublicBcpgKey)publicPk.Key).GetKey());
+                case PublicKeyAlgorithmTag.Ed25519:
+                    return new Ed25519PublicKeyParameters(((Ed25519PublicBcpgKey)publicPk.Key).GetKey());
+                case PublicKeyAlgorithmTag.Ed448:
+                    return new Ed448PublicKeyParameters(((Ed448PublicBcpgKey)publicPk.Key).GetKey());
+                case PublicKeyAlgorithmTag.MLKem768_X25519:
+                case PublicKeyAlgorithmTag.MLKem1024_X448:
+                case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+                case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                    return PgpCompositeKeys.GetPublicKey(publicPk.Algorithm, publicPk.Key);
                 default:
                     throw new PgpException("unknown public key algorithm encountered");
                 }

@@ -57,6 +57,13 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             {
                 throw new PgpException("invalid key.", e);
             }
+
+            if (sigPack.Version == OnePassSignaturePacket.Version6)
+            {
+                // RFC 9580 sec. 5.2.4: the salt is hashed first
+                byte[] salt = sigPack.GetSalt();
+                sig.BlockUpdate(salt, 0, salt.Length);
+            }
         }
 
         /// <summary>Add a byte to the data being verified.</summary>

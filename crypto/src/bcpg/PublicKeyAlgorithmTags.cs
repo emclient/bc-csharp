@@ -40,6 +40,21 @@ namespace Org.BouncyCastle.Bcpg
         /// <summary>New style Ed448 signing algorithm.</summary>
         Ed448 = 28,             // new style Ed448 signing algorithm
 
+        /// <summary>Composite ML-DSA-65 + Ed25519 signing algorithm (RFC 9980).</summary>
+        MLDsa65_Ed25519 = 30,
+        /// <summary>Composite ML-DSA-87 + Ed448 signing algorithm (RFC 9980).</summary>
+        MLDsa87_Ed448 = 31,
+        /// <summary>SLH-DSA-SHAKE-128s signing algorithm (RFC 9980).</summary>
+        SlhDsa_Shake_128s = 32,
+        /// <summary>SLH-DSA-SHAKE-128f signing algorithm (RFC 9980).</summary>
+        SlhDsa_Shake_128f = 33,
+        /// <summary>SLH-DSA-SHAKE-256s signing algorithm (RFC 9980).</summary>
+        SlhDsa_Shake_256s = 34,
+        /// <summary>Composite ML-KEM-768 + X25519 encryption algorithm (RFC 9980).</summary>
+        MLKem768_X25519 = 35,
+        /// <summary>Composite ML-KEM-1024 + X448 encryption algorithm (RFC 9980).</summary>
+        MLKem1024_X448 = 36,
+
         /// <summary>Experimental public key algorithm number 1.</summary>
         Experimental_1 = 100,
         /// <summary>Experimental public key algorithm number 2.</summary>

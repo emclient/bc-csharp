@@ -122,6 +122,14 @@ namespace Org.BouncyCastle.Bcpg
                     return new Ed25519PublicBcpgKey(bcpgIn);
                 case PublicKeyAlgorithmTag.Ed448:
                     return new Ed448PublicBcpgKey(bcpgIn);
+                case PublicKeyAlgorithmTag.MLKem768_X25519:
+                case PublicKeyAlgorithmTag.MLKem1024_X448:
+                    CheckCompositeKeyLength(algorithm, optLen);
+                    return new MLKemCompositePublicBcpgKey(algorithm, bcpgIn);
+                case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+                case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                    CheckCompositeKeyLength(algorithm, optLen);
+                    return new MLDsaCompositePublicBcpgKey(algorithm, bcpgIn);
                 default:
                     if (m_version == LibrePgp5 || m_version == Version6)
                     {
@@ -139,6 +147,17 @@ namespace Org.BouncyCastle.Bcpg
             {
                 throw new MalformedPacketException("Malformed PGP key.", e);
             }
+        }
+
+        private void CheckCompositeKeyLength(PublicKeyAlgorithmTag algorithm, long optLen)
+        {
+            // RFC 9980 sec. 3.5: all composite algorithms are v6-only, except ML-KEM-768+X25519 in v4 subkeys
+            if (!CompositeKeyUtilities.IsAllowedKeyVersion(algorithm, m_version))
+                throw new MalformedPacketException($"Algorithm {algorithm} is not allowed in version {m_version} keys.");
+
+            if (optLen >= 0 && optLen != CompositeKeyUtilities.GetPublicKeyLength(algorithm))
+                throw new MalformedPacketException(
+                    $"Unexpected key material length {optLen} for algorithm {algorithm}.");
         }
 
         /// <summary>Construct a version 4 public key packet.</summary>

@@ -11,17 +11,18 @@ using Org.BouncyCastle.Utilities;
 namespace Org.BouncyCastle.Bcpg.OpenPgp
 {
     /// <remarks>Generator for PGP signatures.</remarks>
-    /// <remarks>Generator for PGP signatures.</remarks>
     public class PgpSignatureGenerator
     {
         private static readonly SignatureSubpacket[] EmptySignatureSubpackets = new SignatureSubpacket[0];
 
         private readonly PgpPublicKey signingPubKey;
-        private readonly int version;
+        private readonly bool versionFromKey;
+        private int version;
         private readonly PublicKeyAlgorithmTag keyAlgorithm;
         private readonly HashAlgorithmTag hashAlgorithm;
 
         private PgpPrivateKey privKey;
+        private byte[] signingKeyFingerprint;
         private ISigner sig;
         private IDigest dig;
         private int signatureType;
@@ -32,9 +33,14 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         private SignatureSubpacket[] hashed = EmptySignatureSubpackets;
 
         /// <summary>Create a generator for the passed in keyAlgorithm and hashAlgorithm codes.</summary>
+        /// <remarks>
+        /// The signature version follows the signing key passed to <see cref="InitSign(int, PgpPrivateKey)"/>:
+        /// version 6 signatures for version 6 keys, version 4 signatures otherwise.
+        /// </remarks>
         public PgpSignatureGenerator(PublicKeyAlgorithmTag keyAlgorithm, HashAlgorithmTag hashAlgorithm)
             : this(keyAlgorithm, hashAlgorithm, signingKey: null, SignaturePacket.Version4)
         {
+            versionFromKey = true;
         }
 
         public PgpSignatureGenerator(PublicKeyAlgorithmTag keyAlgorithm, HashAlgorithmTag hashAlgorithm, int version)
@@ -77,11 +83,24 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             if (privKey == null)
                 throw new ArgumentNullException(nameof(privKey));
 
+            if (versionFromKey)
+            {
+                version = privKey.PublicKeyPacket.Version == PublicKeyPacket.Version6
+                    ? SignaturePacket.Version6
+                    : SignaturePacket.Version4;
+            }
+
             if (privKey.PublicKeyPacket.Version != version)
                 throw new PgpException("Key version mismatch.");
 
+            if (CompositeKeyUtilities.IsMLDsaComposite(keyAlgorithm) && version != SignaturePacket.Version6)
+            {
+                throw new PgpException($"{keyAlgorithm} can only make version 6 signatures (RFC 9980 sec. 5.3.1).");
+            }
+
             this.privKey = privKey;
             this.signatureType = sigType;
+            this.signingKeyFingerprint = PgpPublicKey.CalculateFingerprint(privKey.PublicKeyPacket);
 
             AsymmetricKeyParameter key = privKey.Key;
 
@@ -92,7 +111,9 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 ICipherParameters cp = key;
 
                 // TODO Ask SignerUtilities whether random is permitted?
-                if (keyAlgorithm == PublicKeyAlgorithmTag.EdDsa_Legacy)
+                if (keyAlgorithm == PublicKeyAlgorithmTag.EdDsa_Legacy ||
+                    keyAlgorithm == PublicKeyAlgorithmTag.Ed25519 ||
+                    keyAlgorithm == PublicKeyAlgorithmTag.Ed448)
                 {
                     // EdDSA signers don't expect a SecureRandom
                 }
@@ -117,7 +138,9 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 salt = SecureRandom.GetNextBytes(CryptoServicesRegistrar.GetSecureRandom(random), saltSize);
                 try
                 {
+                    // the salt prefixes the hashed data, so it also goes into the digest of the left 16 bits
                     sig.BlockUpdate(salt, 0, salt.Length);
+                    dig.BlockUpdate(salt, 0, salt.Length);
                 }
                 catch (IOException e)
                 {
@@ -254,6 +277,13 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         public PgpOnePassSignature GenerateOnePassVersion(
             bool isNested)
         {
+            if (version == SignaturePacket.Version6)
+            {
+                return new PgpOnePassSignature(
+                    new OnePassSignaturePacket(
+                        signatureType, hashAlgorithm, keyAlgorithm, salt, signingKeyFingerprint, isNested));
+            }
+
             return new PgpOnePassSignature(
                 new OnePassSignaturePacket(
                     signatureType, hashAlgorithm, keyAlgorithm, privKey.KeyId, isNested));
@@ -269,13 +299,22 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 hPkts = InsertSubpacket(hPkts, new SignatureCreationTime(false, DateTime.UtcNow));
             }
 
-            if (!IsPacketPresent(hashed, SignatureSubpacketTag.IssuerKeyId)
+            if (version == SignaturePacket.Version6)
+            {
+                // RFC 9580 sec. 5.2.3.35: v6 signatures identify the issuer by its fingerprint, in the hashed area
+                if (!IsPacketPresent(hashed, SignatureSubpacketTag.IssuerFingerprint)
+                    && !IsPacketPresent(unhashed, SignatureSubpacketTag.IssuerFingerprint))
+                {
+                    hPkts = InsertSubpacket(hPkts,
+                        new IssuerFingerprint(false, PublicKeyPacket.Version6, signingKeyFingerprint));
+                }
+            }
+            else if (!IsPacketPresent(hashed, SignatureSubpacketTag.IssuerKeyId)
                 && !IsPacketPresent(unhashed, SignatureSubpacketTag.IssuerKeyId))
             {
                 unhPkts = InsertSubpacket(unhPkts, new IssuerKeyId(false, privKey.KeyId));
             }
 
-            int version = 4;
             byte[] hData;
 
             try
@@ -289,11 +328,17 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
 
                 byte[] data = hOut.ToArray();
 
-                MemoryStream sOut = new MemoryStream(data.Length + 6);
+                MemoryStream sOut = new MemoryStream(data.Length + 8);
                 sOut.WriteByte((byte)version);
                 sOut.WriteByte((byte)signatureType);
                 sOut.WriteByte((byte)keyAlgorithm);
                 sOut.WriteByte((byte)hashAlgorithm);
+                if (version == SignaturePacket.Version6)
+                {
+                    // the hashed subpacket area length is a four-octet scalar in v6 signatures
+                    sOut.WriteByte((byte)(data.Length >> 24));
+                    sOut.WriteByte((byte)(data.Length >> 16));
+                }
                 sOut.WriteByte((byte)(data.Length >> 8));
                 sOut.WriteByte((byte)data.Length);
                 sOut.Write(data, 0, data.Length);
@@ -325,8 +370,22 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             byte[] digest = DigestUtilities.DoFinal(dig);
             byte[] fingerPrint = new byte[2]{ digest[0], digest[1] };
 
+            switch (keyAlgorithm)
+            {
+            case PublicKeyAlgorithmTag.Ed25519:
+            case PublicKeyAlgorithmTag.Ed448:
+            case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+            case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                // native and composite signatures are fixed-length octet strings, not MPIs
+                return new PgpSignature(
+                    new SignaturePacket(version, signatureType, privKey.KeyId, keyAlgorithm, hashAlgorithm, hPkts,
+                        unhPkts, fingerPrint, sigBytes, salt));
+            }
+
             MPInteger[] sigValues;
-            if (keyAlgorithm == PublicKeyAlgorithmTag.EdDsa_Legacy)
+            if (keyAlgorithm == PublicKeyAlgorithmTag.EdDsa_Legacy ||
+                    keyAlgorithm == PublicKeyAlgorithmTag.Ed25519 ||
+                    keyAlgorithm == PublicKeyAlgorithmTag.Ed448)
             {
                 int sigLen = sigBytes.Length;
                 if (sigLen == Ed25519.SignatureSize)
@@ -357,11 +416,17 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 sigValues = PgpUtilities.DsaSigToMpi(sigBytes);
             }
 
+            if (version == SignaturePacket.Version6)
+            {
+                return new PgpSignature(
+                    new SignaturePacket(version, signatureType, privKey.KeyId, keyAlgorithm, hashAlgorithm, hPkts,
+                        unhPkts, fingerPrint, sigValues, salt));
+            }
+
             return new PgpSignature(
                 new SignaturePacket(signatureType, privKey.KeyId, keyAlgorithm,
                     hashAlgorithm, hPkts, unhPkts, fingerPrint, sigValues));
         }
-
         /// <summary>Generate a certification for the passed in ID and key.</summary>
         /// <param name="id">The ID we are certifying against the public key.</param>
         /// <param name="pubKey">The key we are certifying against the ID.</param>
@@ -500,10 +565,23 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         {
             byte[] keyBytes = GetEncodedPublicKey(key);
 
-            Update(
-                0x99,
-                (byte)(keyBytes.Length >> 8),
-                (byte)(keyBytes.Length));
+            if (key.Version == PublicKeyPacket.Version6)
+            {
+                // RFC 9580 sec. 5.2.4: v6 keys are hashed with a 0x9B prefix and a four-octet length
+                Update(
+                    0x9B,
+                    (byte)(keyBytes.Length >> 24),
+                    (byte)(keyBytes.Length >> 16),
+                    (byte)(keyBytes.Length >> 8),
+                    (byte)(keyBytes.Length));
+            }
+            else
+            {
+                Update(
+                    0x99,
+                    (byte)(keyBytes.Length >> 8),
+                    (byte)(keyBytes.Length));
+            }
             Update(keyBytes);
         }
     }

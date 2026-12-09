@@ -636,6 +636,14 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
 
                 return new EdDsaSigner(signer, CreateDigest(hashAlgorithm));
             }
+            case PublicKeyAlgorithmTag.Ed25519:
+                // RFC 9580 sec. 5.2.3.4: like the legacy EdDSA, the native algorithms sign the hash digest
+                return new EdDsaSigner(new Ed25519Signer(), CreateDigest(hashAlgorithm));
+            case PublicKeyAlgorithmTag.Ed448:
+                return new EdDsaSigner(new Ed448Signer(Arrays.EmptyBytes), CreateDigest(hashAlgorithm));
+            case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+            case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                return new MLDsaCompositeSigner(publicKeyAlgorithm, CreateDigest(hashAlgorithm));
             default:
             {
                 return SignerUtilities.GetSigner(GetSignatureName(publicKeyAlgorithm, hashAlgorithm));

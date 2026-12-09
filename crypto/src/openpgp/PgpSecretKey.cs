@@ -102,8 +102,36 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 ElGamalPrivateKeyParameters esK = (ElGamalPrivateKeyParameters) privKey.Key;
                 secKey = new ElGamalSecretBcpgKey(esK.X);
                 break;
+            case PublicKeyAlgorithmTag.X25519:
+                secKey = new X25519SecretBcpgKey(((X25519PrivateKeyParameters)privKey.Key).GetEncoded());
+                break;
+            case PublicKeyAlgorithmTag.X448:
+                secKey = new X448SecretBcpgKey(((X448PrivateKeyParameters)privKey.Key).GetEncoded());
+                break;
+            case PublicKeyAlgorithmTag.Ed25519:
+                secKey = new Ed25519SecretBcpgKey(((Ed25519PrivateKeyParameters)privKey.Key).GetEncoded());
+                break;
+            case PublicKeyAlgorithmTag.Ed448:
+                secKey = new Ed448SecretBcpgKey(((Ed448PrivateKeyParameters)privKey.Key).GetEncoded());
+                break;
+            case PublicKeyAlgorithmTag.MLKem768_X25519:
+            case PublicKeyAlgorithmTag.MLKem1024_X448:
+            case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+            case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                if (!(privKey.Key is PgpCompositeKeyParameters compositeK))
+                    throw new PgpException($"{pubKey.Algorithm} keys require {nameof(PgpCompositeKeyParameters)}");
+                secKey = PgpCompositeKeys.CreateSecretBcpgKey(pubKey.Algorithm, compositeK);
+                break;
             default:
                 throw new PgpException("unknown key class");
+            }
+
+            // RFC 9580 sec. 5.5.3: v6 keys carry no checksum when unprotected, and must use the SHA-1 check (usage
+            // 254) rather than the two-octet checksum (usage 255) when protected
+            bool isV6 = pubKey.Version == PublicKeyPacket.Version6;
+            if (isV6)
+            {
+                useSha1 = true;
             }
 
             try
@@ -114,9 +142,12 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 secKey.Encode(pOut);
 
                 byte[] keyData = bOut.ToArray();
-                byte[] checksumData = Checksum(useSha1, keyData, keyData.Length);
 
-                keyData = Arrays.Concatenate(keyData, checksumData);
+                if (!(isV6 && encAlgorithm == SymmetricKeyAlgorithmTag.Null))
+                {
+                    byte[] checksumData = Checksum(useSha1, keyData, keyData.Length);
+                    keyData = Arrays.Concatenate(keyData, checksumData);
+                }
 
                 if (encAlgorithm == SymmetricKeyAlgorithmTag.Null)
                 {
@@ -393,6 +424,10 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                 case PublicKeyAlgorithmTag.ECDsa:
                 case PublicKeyAlgorithmTag.EdDsa_Legacy:
                 case PublicKeyAlgorithmTag.ElGamalGeneral:
+                case PublicKeyAlgorithmTag.Ed25519:
+                case PublicKeyAlgorithmTag.Ed448:
+                case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+                case PublicKeyAlgorithmTag.MLDsa87_Ed448:
                     return true;
                 default:
                     return false;
@@ -679,6 +714,24 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
                     ElGamalSecretBcpgKey elPriv = new ElGamalSecretBcpgKey(bcpgIn);
                     ElGamalParameters elParams = new ElGamalParameters(elPub.P, elPub.G);
                     privateKey = new ElGamalPrivateKeyParameters(elPriv.X, elParams);
+                    break;
+                case PublicKeyAlgorithmTag.X25519:
+                    privateKey = new X25519PrivateKeyParameters(new X25519SecretBcpgKey(bcpgIn).GetKey());
+                    break;
+                case PublicKeyAlgorithmTag.X448:
+                    privateKey = new X448PrivateKeyParameters(new X448SecretBcpgKey(bcpgIn).GetKey());
+                    break;
+                case PublicKeyAlgorithmTag.Ed25519:
+                    privateKey = new Ed25519PrivateKeyParameters(new Ed25519SecretBcpgKey(bcpgIn).GetKey());
+                    break;
+                case PublicKeyAlgorithmTag.Ed448:
+                    privateKey = new Ed448PrivateKeyParameters(new Ed448SecretBcpgKey(bcpgIn).GetKey());
+                    break;
+                case PublicKeyAlgorithmTag.MLKem768_X25519:
+                case PublicKeyAlgorithmTag.MLKem1024_X448:
+                case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+                case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                    privateKey = PgpCompositeKeys.ReadPrivateKey(pubPk, bcpgIn);
                     break;
                 default:
                     throw new PgpException("unknown public key algorithm encountered");

@@ -26,6 +26,8 @@ namespace Org.BouncyCastle.Bcpg
 
         private readonly int m_version;
         private readonly ulong m_keyID;
+        private readonly int m_keyVersion;
+        private readonly byte[] m_keyFingerprint;
         private readonly PublicKeyAlgorithmTag m_algorithm;
         private readonly byte[][] m_data;
 
@@ -38,7 +40,29 @@ namespace Org.BouncyCastle.Bcpg
             : base(PacketTag.PublicKeyEncryptedSession, newPacketFormat)
         {
             m_version = bcpgIn.RequireByte();
-            m_keyID = StreamUtilities.RequireUInt64BE(bcpgIn);
+
+            if (m_version == Version6)
+            {
+                // RFC 9580 sec. 5.1.2: a size octet, then the key version and fingerprint (both absent for an
+                // anonymous recipient)
+                int recipientLength = bcpgIn.RequireByte();
+                if (recipientLength > 0)
+                {
+                    m_keyVersion = bcpgIn.RequireByte();
+                    m_keyFingerprint = StreamUtilities.RequireBytes(bcpgIn, recipientLength - 1);
+                    m_keyID = (ulong)FingerprintUtilities.KeyIDFromFingerprint(m_keyVersion, m_keyFingerprint);
+                }
+            }
+            else if (m_version == Version3)
+            {
+                m_keyID = StreamUtilities.RequireUInt64BE(bcpgIn);
+            }
+            else
+            {
+                Streams.Drain(bcpgIn);
+                throw new UnsupportedPacketVersionException("Unsupported PKESK version: " + m_version);
+            }
+
             m_algorithm = (PublicKeyAlgorithmTag)bcpgIn.RequireByte();
 
             switch (m_algorithm)
@@ -57,6 +81,11 @@ namespace Org.BouncyCastle.Bcpg
                 };
                 break;
             case PublicKeyAlgorithmTag.ECDH:
+            case PublicKeyAlgorithmTag.X25519:
+            case PublicKeyAlgorithmTag.X448:
+            case PublicKeyAlgorithmTag.MLKem768_X25519:
+            case PublicKeyAlgorithmTag.MLKem1024_X448:
+                // a single opaque value, parsed by the decryptor (RFC 9580 sec. 5.1.6, RFC 9980 sec. 4.3.1)
                 m_data = new byte[][]{ Streams.ReadAll(bcpgIn) };
                 break;
             default:
@@ -89,6 +118,12 @@ namespace Org.BouncyCastle.Bcpg
         /// </remarks>
         public long KeyId => (long)m_keyID;
 
+        /// <summary>The version of the recipient key, for a version 6 packet; zero otherwise.</summary>
+        public int KeyVersion => m_keyVersion;
+
+        /// <summary>The fingerprint of the recipient key, for a version 6 packet; <c>null</c> otherwise.</summary>
+        public byte[] GetKeyFingerprint() => Arrays.Clone(m_keyFingerprint);
+
         /// <summary>Gets the algorithm.</summary>
         public PublicKeyAlgorithmTag Algorithm => m_algorithm;
 
@@ -98,6 +133,12 @@ namespace Org.BouncyCastle.Bcpg
         /// <inheritdoc/>
         public override void Encode(BcpgOutputStream bcpgOut)
         {
+            if (m_version == Version6)
+            {
+                EncodeV6(bcpgOut);
+                return;
+            }
+
             uint bodyLength = 1U + 8U + 1U;
             foreach (var data in m_data)
             {
@@ -126,6 +167,29 @@ namespace Org.BouncyCastle.Bcpg
                 bcpgOut.Write(data, 0, data.Length);
 #endif
             }
+        }
+
+        private void EncodeV6(BcpgOutputStream bcpgOut)
+        {
+            MemoryStream bOut = new MemoryStream();
+            bOut.WriteByte((byte)m_version);
+            if (m_keyFingerprint == null)
+            {
+                bOut.WriteByte(0);
+            }
+            else
+            {
+                bOut.WriteByte((byte)(1 + m_keyFingerprint.Length));
+                bOut.WriteByte((byte)m_keyVersion);
+                bOut.Write(m_keyFingerprint, 0, m_keyFingerprint.Length);
+            }
+            bOut.WriteByte((byte)m_algorithm);
+            foreach (var data in m_data)
+            {
+                bOut.Write(data, 0, data.Length);
+            }
+
+            bcpgOut.WritePacket(HasNewPacketFormat, PacketTag.PublicKeyEncryptedSession, bOut.ToArray());
         }
     }
 }

@@ -128,6 +128,9 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         {
             byte[][] secKeyData = m_keyData.GetEncSessionKey();
 
+            if (CompositeKeyUtilities.IsMLKemComposite(m_keyData.Algorithm))
+                return RecoverCompositeSessionData(privKey, secKeyData[0]);
+
             if (m_keyData.Algorithm != PublicKeyAlgorithmTag.ECDH)
             {
                 IBufferedCipher cipher = GetKeyCipher(m_keyData.Algorithm);
@@ -235,6 +238,38 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             wrapper.Init(forWrapping: false, key);
 
             return PgpPad.UnpadSessionData(wrapper.Unwrap(keyEnc, 0, keyEnc.Length));
+        }
+
+        /// <summary>
+        /// Decrypt an RFC 9980 ML-KEM composite session key and return it in the <c>symAlgId || sessionKey ||
+        /// checksum</c> form the other algorithms produce.
+        /// </summary>
+        private byte[] RecoverCompositeSessionData(PgpPrivateKey privKey, byte[] encryptedKey)
+        {
+            if (privKey.PublicKeyPacket.Algorithm != m_keyData.Algorithm ||
+                !(privKey.Key is PgpCompositeKeyParameters compositeKey))
+            {
+                throw new PgpException("private key does not match the " + m_keyData.Algorithm + " PKESK");
+            }
+            if (m_keyData.Version != PublicKeyEncSessionPacket.Version3)
+                throw new PgpException("only version 3 PKESK packets are supported for " + m_keyData.Algorithm);
+
+            byte[] sessionKey = MLKemCompositeKem.Decrypt(m_keyData.Algorithm, compositeKey, encryptedKey,
+                out SymmetricKeyAlgorithmTag symAlgorithm);
+
+            int checksum = 0;
+            for (int i = 0; i < sessionKey.Length; i++)
+            {
+                checksum += sessionKey[i];
+            }
+
+            byte[] sessionData = new byte[1 + sessionKey.Length + 2];
+            sessionData[0] = (byte)symAlgorithm;
+            Array.Copy(sessionKey, 0, sessionData, 1, sessionKey.Length);
+            sessionData[sessionData.Length - 2] = (byte)(checksum >> 8);
+            sessionData[sessionData.Length - 1] = (byte)checksum;
+            Array.Clear(sessionKey, 0, sessionKey.Length);
+            return sessionData;
         }
 
         private static bool ConfirmCheckSum(byte[] sessionInfo)

@@ -59,7 +59,7 @@ namespace Org.BouncyCastle.Bcpg
                 keyAlgorithm = (PublicKeyAlgorithmTag)bcpgIn.RequireByte();
                 hashAlgorithm = (HashAlgorithmTag)bcpgIn.RequireByte();
             }
-            else if (version == 4)
+            else if (version == Version4 || version == Version6)
             {
                 signatureType = bcpgIn.RequireByte();
                 keyAlgorithm = (PublicKeyAlgorithmTag)bcpgIn.RequireByte();
@@ -102,6 +102,12 @@ namespace Org.BouncyCastle.Bcpg
             fingerprint = new byte[2];
             bcpgIn.ReadFully(fingerprint);
 
+            if (version == Version6)
+            {
+                int saltLength = bcpgIn.RequireByte();
+                m_salt = StreamUtilities.RequireBytes(bcpgIn, saltLength);
+            }
+
             switch (keyAlgorithm)
             {
             case PublicKeyAlgorithmTag.RsaGeneral:
@@ -122,9 +128,26 @@ namespace Org.BouncyCastle.Bcpg
                 MPInteger ecS = new MPInteger(bcpgIn);
                 signature = new MPInteger[2]{ ecR, ecS };
                 break;
+            case PublicKeyAlgorithmTag.Ed25519:
+                // RFC 9580 sec. 5.2.3.4: native signatures are fixed-length octet strings
+                signature = null;
+                signatureEncoding = StreamUtilities.RequireBytes(bcpgIn, 64);
+                break;
+            case PublicKeyAlgorithmTag.Ed448:
+                signature = null;
+                signatureEncoding = StreamUtilities.RequireBytes(bcpgIn, 114);
+                break;
+            case PublicKeyAlgorithmTag.MLDsa65_Ed25519:
+            case PublicKeyAlgorithmTag.MLDsa87_Ed448:
+                // RFC 9980 sec. 5.3.1: the EdDSA signature followed by the ML-DSA signature, both fixed-length
+                signature = null;
+                signatureEncoding = StreamUtilities.RequireBytes(bcpgIn,
+                    CompositeKeyUtilities.GetSignatureLength(keyAlgorithm));
+                break;
             default:
-                if (keyAlgorithm < PublicKeyAlgorithmTag.Experimental_1 ||
-                    keyAlgorithm > PublicKeyAlgorithmTag.Experimental_11)
+                if (version != Version6 &&
+                    (keyAlgorithm < PublicKeyAlgorithmTag.Experimental_1 ||
+                     keyAlgorithm > PublicKeyAlgorithmTag.Experimental_11))
                 {
                     throw new IOException("unknown signature key algorithm: " + keyAlgorithm);
                 }
@@ -352,27 +375,23 @@ namespace Org.BouncyCastle.Bcpg
             sOut.WriteByte((byte)KeyAlgorithm);
             sOut.WriteByte((byte)HashAlgorithm);
 
-            // Mark position an reserve two bytes for length
-            long lengthPosition = sOut.Position;
-            sOut.WriteByte(0x00);
-            sOut.WriteByte(0x00);
-
-            SignatureSubpacket[] hashed = GetHashedSubPackets();
-            for (int i = 0; i != hashed.Length; i++)
+            // the hashed subpacket area length is a four-octet scalar in a v6 signature, two octets otherwise
+            byte[] hashedEncoding = GetEncodedSubpackets(GetHashedSubPackets());
+            if (version == Version6)
             {
-                hashed[i].Encode(sOut);
+                StreamUtilities.WriteUInt32BE(sOut, (uint)hashedEncoding.Length);
             }
+            else
+            {
+                StreamUtilities.WriteUInt16BE(sOut, Convert.ToUInt16(hashedEncoding.Length));
+            }
+            sOut.Write(hashedEncoding, 0, hashedEncoding.Length);
 
-            ushort dataLength = Convert.ToUInt16(sOut.Position - lengthPosition - 2);
             uint hDataLength = Convert.ToUInt32(sOut.Position);
 
             sOut.WriteByte((byte)Version);
             sOut.WriteByte(0xFF);
             StreamUtilities.WriteUInt32BE(sOut, hDataLength);
-
-            // Reset position and fill in length
-            sOut.Position = lengthPosition;
-            StreamUtilities.WriteUInt16BE(sOut, dataLength);
 
             return sOut.ToArray();
         }
@@ -448,8 +467,8 @@ namespace Org.BouncyCastle.Bcpg
                 else if (version == Version4 || version == Version5 || version == Version6)
                 {
                     pOut.Write((byte)signatureType, (byte)keyAlgorithm, (byte)hashAlgorithm);
-                    EncodeLengthAndData(pOut, GetEncodedSubpackets(hashedData));
-                    EncodeLengthAndData(pOut, GetEncodedSubpackets(unhashedData));
+                    EncodeLengthAndData(pOut, GetEncodedSubpackets(hashedData), version == Version6);
+                    EncodeLengthAndData(pOut, GetEncodedSubpackets(unhashedData), version == Version6);
                 }
                 else
                 {
@@ -544,9 +563,16 @@ namespace Org.BouncyCastle.Bcpg
             return result.ToArray();
         }
 
-        private static void EncodeLengthAndData(BcpgOutputStream pOut, byte[] data)
+        private static void EncodeLengthAndData(BcpgOutputStream pOut, byte[] data, bool fourOctetLength)
         {
-            StreamUtilities.WriteUInt16BE(pOut, (ushort)data.Length);
+            if (fourOctetLength)
+            {
+                StreamUtilities.WriteUInt32BE(pOut, (uint)data.Length);
+            }
+            else
+            {
+                StreamUtilities.WriteUInt16BE(pOut, Convert.ToUInt16(data.Length));
+            }
             pOut.Write(data);
         }
 

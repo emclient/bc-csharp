@@ -38,8 +38,33 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         /// <param name="time">The time.</param>
         public PgpKeyPair(PublicKeyAlgorithmTag algorithm, AsymmetricKeyParameter pubKey,
             AsymmetricKeyParameter privKey, DateTime time)
+            : this(PublicKeyPacket.Version4, algorithm, pubKey, privKey, time)
         {
-            m_publicKey = new PgpPublicKey(algorithm, pubKey, time);
+        }
+
+        /// <summary>Create a new <see cref="PgpKeyPair"/> with a key packet of the given version.</summary>
+        /// <param name="version">The key packet version, <see cref="PublicKeyPacket.Version4"/> or
+        /// <see cref="PublicKeyPacket.Version6"/>.</param>
+        /// <param name="algorithm">The algorithm.</param>
+        /// <param name="keyPair">The key pair.</param>
+        /// <param name="time">The time.</param>
+        public PgpKeyPair(int version, PublicKeyAlgorithmTag algorithm, AsymmetricCipherKeyPair keyPair,
+            DateTime time)
+            : this(version, algorithm, keyPair.Public, keyPair.Private, time)
+        {
+        }
+
+        /// <summary>Create a new <see cref="PgpKeyPair"/> with a key packet of the given version.</summary>
+        /// <param name="version">The key packet version, <see cref="PublicKeyPacket.Version4"/> or
+        /// <see cref="PublicKeyPacket.Version6"/>.</param>
+        /// <param name="algorithm">The algorithm.</param>
+        /// <param name="pubKey">The public key.</param>
+        /// <param name="privKey">The private key.</param>
+        /// <param name="time">The time.</param>
+        public PgpKeyPair(int version, PublicKeyAlgorithmTag algorithm, AsymmetricKeyParameter pubKey,
+            AsymmetricKeyParameter privKey, DateTime time)
+        {
+            m_publicKey = new PgpPublicKey(version, algorithm, pubKey, time);
             m_privateKey = new PgpPrivateKey(m_publicKey.KeyId, m_publicKey.PublicKeyPacket, privKey);
         }
 

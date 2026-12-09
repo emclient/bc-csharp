@@ -131,6 +131,13 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
             {
                 throw new PgpException("invalid key.", e);
             }
+
+            if (sigPck.Version == SignaturePacket.Version6)
+            {
+                // RFC 9580 sec. 5.2.4: the salt is hashed first
+                byte[] salt = sigPck.GetSalt();
+                sig.BlockUpdate(salt, 0, salt.Length);
+            }
         }
 
         /// <summary>Add a byte to the data being verified.</summary>
@@ -251,10 +258,23 @@ namespace Org.BouncyCastle.Bcpg.OpenPgp
         {
             byte[] keyBytes = GetEncodedPublicKey(key);
 
-            this.Update(
-                (byte) 0x99,
-                (byte)(keyBytes.Length >> 8),
-                (byte)(keyBytes.Length));
+            if (key.Version == PublicKeyPacket.Version6)
+            {
+                // RFC 9580 sec. 5.2.4: v6 keys are hashed with a 0x9B prefix and a four-octet length
+                this.Update(
+                    (byte) 0x9B,
+                    (byte)(keyBytes.Length >> 24),
+                    (byte)(keyBytes.Length >> 16),
+                    (byte)(keyBytes.Length >> 8),
+                    (byte)(keyBytes.Length));
+            }
+            else
+            {
+                this.Update(
+                    (byte) 0x99,
+                    (byte)(keyBytes.Length >> 8),
+                    (byte)(keyBytes.Length));
+            }
             this.Update(keyBytes);
         }
 
